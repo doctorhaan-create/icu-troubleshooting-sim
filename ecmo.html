@@ -1,0 +1,748 @@
+<title>ECMO 트러블슈팅 시뮬레이터</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=Noto+Sans+KR:wght@400;500;700&display=swap">
+<style>
+/* Layout: bedside ECMO console. Monitor tiles left, action panel + event log right; stacks on phones. Deliberate single dark look (ICU monitor). */
+:root {
+  --bg: #0c141b; --panel: #131e27; --panel2: #192733; --line: #263849;
+  --fg: #dce6ed; --muted: #8197a8; --accent: #4cc6c2;
+  --alarm: #ff5263; --warn: #f2b33d; --ok: #5ecf8b;
+  --c-flow: #6fd38a; --c-press: #f0cb55; --c-dp: #f39b4f; --c-spo2: #5cc4f2; --c-hr: #8fe39c; --c-abp: #ff7b85; --c-pump: #c8d5df;
+  --f-num: "Barlow Condensed", "Noto Sans KR", "Arial Narrow", sans-serif;
+  --f-body: "IBM Plex Sans", "Noto Sans KR", system-ui, sans-serif;
+  --f-mono: "IBM Plex Mono", "Noto Sans KR", ui-monospace, Consolas, monospace;
+  color-scheme: dark;
+}
+html, body { background: var(--bg); color: var(--fg); }
+body { font-family: var(--f-body); font-size: 15px; line-height: 1.5; }
+.wrap { max-width: 1240px; margin: 0 auto; padding-block: 20px 48px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+h1, h2, h3 { margin: 0; text-wrap: balance; }
+h1 { font-family: var(--f-num); font-weight: 600; font-size: 2rem; letter-spacing: .02em; }
+.eyebrow { font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); }
+.lede { color: var(--muted); max-width: 65ch; margin: 6px 0 0; }
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* case picker */
+header.top { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: end; gap: 12px; margin-bottom: 20px; }
+.cases { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.case { text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 14px 16px;
+  display: grid; gap: 6px; align-content: start; }
+.case:hover { border-color: var(--accent); }
+.case .meta { display: flex; gap: 8px; align-items: center; font-size: .78rem; color: var(--muted); }
+.tag { font-family: var(--f-mono); font-size: .72rem; padding: 1px 6px; border-radius: 3px; border: 1px solid var(--line); color: var(--fg); }
+.tag.va { border-color: var(--c-abp); color: var(--c-abp); }
+.tag.vv { border-color: var(--c-spo2); color: var(--c-spo2); }
+.tag.em { border-color: var(--alarm); background: var(--alarm); color: var(--bg); }
+.case .alarm-text { font-weight: 600; }
+.btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 8px 14px; }
+.btn.primary { background: var(--accent); color: var(--bg); border-color: var(--accent); font-weight: 600; }
+details.ref { margin-top: 24px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 16px; }
+details.ref summary { cursor: pointer; font-weight: 600; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: .85rem; margin-top: 10px; min-width: 620px; }
+th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-weight: 500; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; }
+td.n { font-family: var(--f-mono); white-space: nowrap; }
+
+/* sim */
+.simhead { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: start; margin-bottom: 12px; }
+.simhead .vig { max-width: 70ch; min-width: 0; }
+.clock { font-family: var(--f-num); font-size: 2rem; font-variant-numeric: tabular-nums; line-height: 1; }
+.ctrls { display: flex; gap: 8px; align-items: center; }
+.banner { display: flex; gap: 12px; align-items: center; border: 1px solid var(--alarm); color: var(--alarm); border-radius: 6px;
+  padding: 10px 14px; font-weight: 600; margin-bottom: 12px; }
+.banner.ok { border-color: var(--ok); color: var(--ok); }
+.banner.crit { background: var(--alarm); color: var(--bg); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: .75; } }
+.traj { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: center; font-size: .78rem; color: var(--muted); margin-bottom: 14px; }
+.bar { height: 8px; background: var(--panel2); border-radius: 4px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--ok); transition: width .6s, background .6s; }
+.grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 16px; }
+@media (max-width: 880px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+.sect { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px; }
+.sect + .sect { margin-top: 12px; }
+.sect h3 { font-size: .72rem; letter-spacing: .12em; text-transform: uppercase; color: var(--muted); font-weight: 500; margin-bottom: 8px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; }
+.tile { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px 6px; min-width: 0; }
+.tile .lb { display: flex; justify-content: space-between; font-size: .7rem; color: var(--muted); letter-spacing: .06em; text-transform: uppercase; }
+.tile .v { font-family: var(--f-num); font-size: 2.2rem; line-height: 1.05; font-variant-numeric: tabular-nums; }
+.tile canvas { display: block; width: 100%; height: 24px; }
+.tile.al { border-color: var(--alarm); }
+.tile.al .lb { color: var(--alarm); }
+.lines { display: flex; gap: 16px; flex-wrap: wrap; font-size: .8rem; color: var(--muted); margin-top: 10px; }
+.lines span { display: inline-flex; gap: 6px; align-items: center; }
+.sw { width: 34px; height: 10px; border-radius: 5px; display: inline-block; border: 1px solid var(--line); }
+.acts h4 { margin: 10px 0 6px; font-size: .72rem; letter-spacing: .1em; text-transform: uppercase; color: var(--muted); font-weight: 500; }
+.acts h4:first-child { margin-top: 0; }
+.ab { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 6px; }
+.ab button { text-align: left; background: var(--panel2); border: 1px solid var(--line); border-radius: 4px; padding: 7px 10px; font-size: .85rem; line-height: 1.3; }
+.ab button:hover:not(:disabled) { border-color: var(--accent); }
+.ab button.dx { border-left: 3px solid var(--accent); }
+.ab button.used { color: var(--muted); }
+.ab button.used::after { content: " ✓"; color: var(--accent); }
+.ab button:disabled { cursor: default; opacity: .6; }
+.log { list-style: none; margin: 0; padding: 0; font-family: var(--f-mono); font-size: .8rem; max-height: 340px; overflow-y: auto; display: grid; gap: 6px; }
+.log li { border-left: 3px solid var(--line); padding: 2px 0 2px 10px; }
+.log li b { color: var(--muted); font-weight: 500; margin-right: 6px; }
+.log li.dx { border-color: var(--accent); }
+.log li.good { border-color: var(--ok); }
+.log li.bad { border-color: var(--alarm); }
+.log li em { font-style: normal; color: var(--fg); font-weight: 500; }
+
+/* debrief */
+.deb { display: grid; gap: 14px; max-width: 820px; }
+.deb .res { font-family: var(--f-num); font-size: 2.4rem; font-weight: 600; line-height: 1.1; }
+.deb .res.win { color: var(--ok); } .deb .res.lose { color: var(--alarm); }
+.stats { display: flex; gap: 28px; flex-wrap: wrap; }
+.stats div { display: grid; }
+.stats strong { font-family: var(--f-num); font-size: 1.8rem; font-variant-numeric: tabular-nums; }
+.deb ul { margin: 0; padding-left: 20px; display: grid; gap: 4px; }
+.chk { list-style: none; padding: 0 !important; }
+.chk li::before { content: "✗ "; color: var(--alarm); font-weight: 600; }
+.chk li.y::before { content: "✓ "; color: var(--ok); }
+@media (prefers-reduced-motion: reduce) { .banner.crit { animation: none; } .bar i { transition: none; } }
+
+.mini, .mtabs, .toast { display: none; }
+@media (max-width: 700px) {
+  #sim { padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px)); }
+  .simhead { margin-bottom: 8px; }
+  .simhead .vig p { font-size: .85rem; }
+  .clock { font-size: 1.6rem; }
+  .ctrls .btn { padding: 6px 10px; }
+  .stick { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 6px; }
+  .banner { margin-bottom: 6px; padding: 8px 12px; font-size: .9rem; }
+  .traj { margin-bottom: 6px; }
+  .mini { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .mini div { background: var(--panel); border: 1px solid var(--line); border-radius: 4px; padding: 4px 8px; min-width: 0; }
+  .mini span { display: block; font-size: .65rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  .mini b { font-family: var(--f-num); font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mini b.al { color: var(--alarm); }
+  #sim[data-tab="mon"] .mini { display: none; }
+  #sim:not([data-tab="mon"]) [data-p="mon"], #sim:not([data-tab="act"]) [data-p="act"], #sim:not([data-tab="log"]) [data-p="log"] { display: none; }
+  .tiles { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .tile { padding: 6px 8px 4px; }
+  .tile .v { font-size: 1.7rem; }
+  #v-abp { font-size: 1.15rem !important; }
+  .ab { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ab button { min-height: 44px; }
+  .log { max-height: none; }
+  .mtabs { display: grid; grid-template-columns: repeat(3, 1fr); position: fixed; left: 0; right: 0; bottom: 0; z-index: 10;
+    background: var(--panel); border-top: 1px solid var(--line);
+    padding: 0 env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+  .mtabs button { background: none; border: 0; padding: 14px 0; font-weight: 600; color: var(--muted); }
+  .mtabs button.on { color: var(--accent); box-shadow: inset 0 2px 0 var(--accent); }
+  .toast:not([hidden]) { display: block; position: fixed; left: 12px; right: 12px; bottom: calc(60px + env(safe-area-inset-bottom, 0px)); z-index: 11;
+    background: var(--panel2); border: 1px solid var(--line); border-left: 3px solid var(--accent); border-radius: 6px;
+    padding: 10px 12px; font-size: .85rem; box-shadow: 0 6px 20px rgb(0 0 0 / .4); }
+  .toast.good { border-left-color: var(--ok); }
+  .toast.bad { border-left-color: var(--alarm); }
+}
+
+.term { background: none; border: 0; padding: 0; font: inherit; color: inherit; letter-spacing: inherit; text-transform: inherit;
+  text-decoration: underline dotted var(--accent); text-underline-offset: 3px; cursor: help; }
+.gpop { position: fixed; inset: 0; z-index: 30; background: rgb(0 0 0 / .55); display: flex; align-items: center; justify-content: center;
+  padding-block: 16px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); }
+.gcard { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; width: 100%; max-width: 460px; padding: 16px 18px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / .5); max-height: 80vh; overflow-y: auto; }
+.gh { display: flex; justify-content: space-between; gap: 12px; align-items: start; }
+.gh b { font-family: var(--f-num); font-size: 1.35rem; font-weight: 600; color: var(--accent); line-height: 1.2; }
+#g-x { background: none; border: 0; color: var(--muted); font-size: 1.1rem; padding: 2px 8px; }
+#g-d { margin: 8px 0 0; line-height: 1.65; }
+.gnote { font-size: .75rem; color: var(--muted); margin: 10px 0 0; }
+.gl { margin: 8px 0 0; display: grid; gap: 10px; }
+.gl dt { font-weight: 600; }
+.gl dd { margin: 2px 0 0; color: var(--muted); max-width: 70ch; }
+@media (max-width: 700px) { .gpop { align-items: flex-end; padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)); } }
+</style>
+
+<div class="wrap">
+  <section id="pick">
+    <header class="top">
+      <div>
+        <div class="eyebrow">성인 ECMO · 베드사이드 위기 대응 훈련</div>
+        <h1>ECMO 트러블슈팅 시뮬레이터</h1>
+        <p class="lede">증례를 고르세요. console은 실시간으로 돌아가고, 원인을 찾을 때까지 환자 상태는 계속 나빠집니다. 평가 행동은 감점이 없고, 잘못된 처치는 점수와 시간을 잃습니다. 진단은 디브리핑에서 공개됩니다.</p>
+      </div>
+      <button class="btn primary" id="rand">무작위 증례</button>
+    </header>
+    <div class="cases" id="cases"></div>
+    <details class="ref">
+      <summary>circuit 압력 패턴 (참고)</summary>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>문제</th><th>P<sub>ven</sub> pump 전</th><th>P<sub>int</sub> oxygenator 전</th><th>P<sub>art</sub> oxygenator 후</th><th>ΔP</th><th>Flow</th></tr></thead>
+          <tbody>
+            <tr><td>drainage 부족 (hypovolemia, tamponade, cannula 위치 이상)</td><td class="n">↓↓ (&lt; −100)</td><td class="n">↓</td><td class="n">↓</td><td class="n">—</td><td class="n">↓, 흔들림</td></tr>
+            <tr><td>oxygenator clot</td><td class="n">—</td><td class="n">↑</td><td class="n">— / ↓</td><td class="n">↑↑</td><td class="n">— / ↓</td></tr>
+            <tr><td>return 폐쇄 (kink, clamp, 높은 afterload)</td><td class="n">negative pressure 감소</td><td class="n">↑↑</td><td class="n">↑↑</td><td class="n">—</td><td class="n">↓</td></tr>
+            <tr><td>pump head clot</td><td class="n">—</td><td class="n">↓</td><td class="n">↓</td><td class="n">—</td><td class="n">같은 RPM에서 ↓, 전력 ↑</td></tr>
+            <tr><td>recirculation (VV)</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">—</td><td class="n">높음, SpO₂ 낮음</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </details>
+    <details class="ref"><summary>용어 사전</summary><dl class="gl" id="glist"></dl></details>
+  </section>
+
+  <section id="sim" data-tab="mon" hidden>
+    <div class="simhead">
+      <div class="vig">
+        <div class="eyebrow" id="s-meta"></div>
+        <p id="s-vig" style="margin:4px 0 0"></p>
+      </div>
+      <div class="ctrls">
+        <div class="clock" id="clock">00:00</div>
+        <button class="btn" id="pause">일시정지</button>
+        <button class="btn" id="quit">종료</button>
+      </div>
+    </div>
+    <div class="stick">
+      <div class="banner" id="banner"></div>
+      <div class="traj"><span>환자</span><div class="bar"><i id="traj"></i></div><span id="trajtxt"></span></div>
+      <div class="mini" id="mini"></div>
+    </div>
+    <div class="grid">
+      <div data-p="mon">
+        <div class="sect"><h3>circuit</h3><div class="tiles" id="t-circ"></div>
+          <div class="lines"><span><i class="sw" id="sw-d"></i>drainage line</span><span><i class="sw" id="sw-r"></i>return line</span></div>
+        </div>
+        <div class="sect"><h3>환자 모니터</h3><div class="tiles" id="t-pt"></div></div>
+      </div>
+      <div>
+        <div class="sect acts" id="acts" data-p="act"></div>
+        <div class="sect" data-p="log"><h3>이벤트 기록</h3><ul class="log" id="log"></ul></div>
+      </div>
+    </div>
+    <nav class="mtabs" id="mtabs"><button data-t="mon" class="on">모니터</button><button data-t="act">조치</button><button data-t="log">기록</button></nav>
+    <div class="toast" id="toast" hidden></div>
+  </section>
+
+  <section id="debrief" hidden>
+    <div class="deb">
+      <div>
+        <div class="eyebrow" id="d-meta"></div>
+        <div class="res" id="d-res"></div>
+        <h2 id="d-dx" style="font-size:1.3rem;margin-top:4px"></h2>
+      </div>
+      <div class="stats"><div><span class="eyebrow">경과 시간</span><strong id="d-time"></strong></div><div><span class="eyebrow">점수</span><strong id="d-score"></strong></div></div>
+      <div class="sect"><h3>핵심 조치</h3><ul class="chk" id="d-keys"></ul></div>
+      <div class="sect" id="d-harm-w"><h3>유해하거나 불필요한 조치</h3><ul id="d-harm"></ul></div>
+      <div class="sect"><h3>교육 포인트</h3><ul id="d-teach"></ul></div>
+      <div class="ctrls"><button class="btn primary" id="retry">다시 하기</button><button class="btn" id="back">증례 목록</button></div>
+    </div>
+  </section>
+</div>
+
+<div class="gpop" id="gpop" role="dialog" aria-modal="true" aria-labelledby="g-t" hidden>
+  <div class="gcard"><div class="gh"><b id="g-t"></b><button type="button" id="g-x" aria-label="닫기">✕</button></div>
+  <p id="g-d"></p><p class="gnote" id="g-n">설명을 보는 동안 시간이 멈춤.</p></div>
+</div>
+
+<script>
+const ACTIONS = [
+  ['inspect', 'circuit·라인 육안 점검', '평가'],
+  ['post_gas', 'oxygenator 전/후 gas', '평가'],
+  ['abg_right', 'ABG', '평가'],
+  ['labs', 'hemolysis·응고 검사', '평가'],
+  ['echo', 'Echo (TTE/TEE)', '평가'],
+  ['cxr', '흉부 X-ray', '평가'],
+  ['check_gas', 'Sweep gas 라인 추적', '평가'],
+  ['rpm_up', 'RPM 증가', 'pump·circuit', 1],
+  ['rpm_down', 'RPM 감소', 'pump·circuit', 1],
+  ['clamp_stop', 'Return line clamp, pump 정지', 'pump·circuit'],
+  ['hand_crank', 'Hand crank / 백업 드라이브', 'pump·circuit'],
+  ['fix_kink', '꺾인 라인 풀고 고정', 'pump·circuit'],
+  ['deair', '유입부 차단 후 de-air', 'pump·circuit'],
+  ['sweep_up', 'Sweep +2 L/min', 'Gas·ventilator', 1],
+  ['reconnect_o2', 'Gas 재연결 / 백업 O₂', 'Gas·ventilator'],
+  ['vent_up', 'FiO₂ 1.0, PEEP 증가', 'Gas·ventilator'],
+  ['fluid', '수액 500 mL', '환자', 1],
+  ['inotrope', 'Dobutamine 시작', '환자'],
+  ['reposition', 'cannula 위치 조정 (echo)', 'cannula·부품'],
+  ['change_oxy', 'oxygenator 교체', 'cannula·부품'],
+  ['change_pump', 'pump head 교체', 'cannula·부품'],
+  ['vent_lv', 'LV unloading (IABP/Impella)', 'cannula·부품'],
+  ['convert', 'IJ return cannula 추가 (V-AV)', 'cannula·부품'],
+].map(([id, label, group, rep]) => ({ id, label, group, rep: !!rep, dx: group === '평가' }));
+const ACT = Object.fromEntries(ACTIONS.map(a => [a.id, a]));
+
+const BASE = { rpm: 3500, flow: 4.5, pVen: -60, pInt: 240, pArt: 215, sweep: 4, hr: 100, sys: 115, dia: 62, spo2: 94,
+  postO2: 450, preSat: 68, paco2: 42, pfhb: 8, lactate: 1.6 };
+const VA_BASE = { sys: 92, dia: 74 };
+const KEYS = Object.keys(BASE);
+
+// rough inverse oxyhemoglobin curve for showing PaO2 from SpO2
+const ODC = [[70, 37], [75, 40], [80, 45], [85, 50], [88, 55], [90, 60], [92, 65], [94, 72], [96, 85], [98, 110], [100, 160]];
+function pao2(s) { for (let i = 1; i < ODC.length; i++) if (s <= ODC[i][0]) { const [a, pa] = ODC[i - 1], [b, pb] = ODC[i]; return Math.round(pa + (pb - pa) * Math.max(0, s - a) / (b - a)); } return 160; }
+const r = Math.round;
+const GLOSS = {
+  rpm: ['RPM', '원심 pump의 분당 회전수. 같은 RPM이라도 flow는 앞뒤 저항(drainage 상태, 환자 압력, oxygenator)에 따라 달라진다.', ['RPM']],
+  flow: ['Flow (L/min)', 'Circuit를 실제로 도는 혈류량. Flow probe로 잰다. RPM은 그대로인데 flow가 떨어지면 어딘가 저항이 생긴 것.', ['flow']],
+  pVen: ['P ven (pre-pump pressure)', 'Drainage cannula에서 pump까지의 압력. Pump가 빨아들이므로 음압이다(보통 −20 ~ −80 mmHg). −100보다 더 음압이면 혈액 유입이 부족한 것(hypovolemia, tamponade, cannula 위치 등).', ['P_ven', 'P ven', 'pre-pump']],
+  pInt: ['P int (pre-oxygenator pressure)', 'Pump 뒤, oxygenator 앞의 압력. Oxygenator와 그 뒤(return 쪽, 환자) 저항을 모두 반영한다.', ['P_int', 'P int']],
+  pArt: ['P art (post-oxygenator pressure)', 'Oxygenator 뒤, return cannula 쪽 압력. 환자에게 혈액을 밀어 넣는 쪽의 저항(kink, cannula 크기, 환자 혈압)을 반영한다.', ['P_art', 'P art']],
+  dP: ['ΔP (transmembrane pressure drop)', 'Oxygenator 앞뒤 압력차: P int − P art. 같은 flow에서 계속 오르면 oxygenator 안에 clot이 쌓이는 것.', ['ΔP oxy', 'ΔP']],
+  sweep: ['Sweep gas', 'Oxygenator에 흘려주는 가스(L/min). Sweep 양은 주로 CO₂ 제거를, FdO₂는 산소화를 조절한다.', ['sweep']],
+  fdo2: ['FdO₂', 'Sweep gas의 산소 농도(fraction of delivered O₂). Blender로 조절한다.', ['FdO₂']],
+  drainage: ['Drainage (탈혈)', '환자 정맥에서 혈액을 뽑아 pump로 보내는 쪽. Drainage cannula와 drainage line은 음압이 걸린다.', ['drainage cannula', 'drainage line', 'drainage']],
+  ret: ['Return (송혈)', 'Oxygenator를 거친 혈액을 환자에게 돌려보내는 쪽. VV는 정맥으로, VA는 동맥으로 돌려보낸다.', ['return cannula', 'return line']],
+  oxygenator: ['Oxygenator', '막을 사이에 두고 혈액과 sweep gas가 만나 산소를 넣고 CO₂를 빼는 인공폐. Clot이 쌓이면 ΔP가 오르고 post-oxygenator PO₂가 떨어진다.', ['oxygenator']],
+  postgas: ['Post-oxygenator gas', 'Oxygenator 바로 뒤에서 뽑은 혈액 가스. FdO₂ 1.0에서 PO₂가 150–200 mmHg 아래면 막 기능 저하.', ['post-oxygenator', 'post-oxy']],
+  pregas: ['Pre-oxygenator SO₂', 'Oxygenator 직전(drainage 쪽) 혈액의 산소포화도. VV에서 비정상적으로 높으면 recirculation을 의심한다.', ['pre-oxygenator', 'pre-oxy']],
+  pumphead: ['Pump head', '원심 pump의 회전부(일회용). 안에 clot이 생기면 소음, 전력 증가, hemolysis가 생긴다.', ['pump head']],
+  recirc: ['Recirculation', 'VV ECMO에서 return된 산소화 혈액이 몸을 돌기 전에 바로 drainage로 다시 빨려 들어오는 현상. Cannula 끝이 너무 가까울 때 생긴다.', ['recirculation']],
+  chattering: ['Chattering', 'Drainage 쪽 음압이 심할 때 라인이 덜덜 떨리는 현상. 혈액 유입이 pump를 못 따라간다는 신호.', ['chattering']],
+  suction: ['Suction (suck-down)', 'Pump가 빨아들이는 힘에 비해 혈액이 부족해 혈관벽이 cannula 구멍에 빨려 붙는 상태.', ['suction', 'suck-down']],
+  cavitation: ['Cavitation', '과도한 음압으로 혈액 안에 기포가 생겼다 터지는 현상. 혈구를 깨뜨려 hemolysis를 일으킨다.', ['cavitation']],
+  pfhb: ['pfHb (plasma free hemoglobin)', '혈장 속 유리 헤모글로빈. Hemolysis 지표. 50 mg/dL 넘으면 원인을 찾아 조치한다.', ['pfHb', 'plasma free Hb']],
+  hemolysis: ['Hemolysis', '적혈구가 깨지는 것. ECMO에서는 pump clot, 과도한 음압, 높은 RPM이 흔한 원인. 콜라색 소변, pfHb·LDH 상승.', ['hemolysis']],
+  harlequin: ['Differential hypoxia (Harlequin / North–South)', 'Femoral VA ECMO에서 심장이 회복되는데 폐가 나쁠 때, 심장이 뿜는 저산소 혈액이 관상동맥과 뇌로 가는 현상. 우측 radial artery SpO₂·ABG로 감시한다.', ['Harlequin', 'North–South', 'differential hypoxia']],
+  vav: ['V-AV ECMO', 'VA ECMO에 return cannula를 하나 더(보통 IJ) 추가해 산소화 혈액 일부를 정맥(폐 쪽)으로도 보내는 방식. Differential hypoxia 해결책.', ['V-AV']],
+  vv: ['VV ECMO', '정맥에서 뽑아 정맥으로 돌려보낸다. 폐만 대신하고 심장은 돕지 않는다.', ['VV']],
+  va: ['VA ECMO', '정맥에서 뽑아 동맥으로 돌려보낸다. 심장과 폐를 함께 돕는다. Femoral VA는 대동맥으로 역행성 혈류가 들어가 LV afterload가 오른다.', ['VA']],
+  unloading: ['LV unloading', 'VA ECMO에서 커진 LV afterload로 LV가 늘어날 때 LV 압력을 빼주는 것. IABP, Impella, atrial septostomy, surgical vent 등.', ['LV unloading', 'LV distension']],
+  impella: ['Impella', 'Catheter로 LV에 넣는 미세 축류 pump. LV에서 대동맥으로 혈액을 뽑아 LV를 감압한다. VA ECMO와 함께 쓰면 ECPELLA.', ['Impella', 'ECPELLA']],
+  iabp: ['IABP', 'Intra-aortic balloon pump. 대동맥 안 풍선이 이완기에 부풀고 수축기에 줄어 afterload를 낮춘다.', ['IABP']],
+  crank: ['Hand crank', 'Console이 멈췄을 때 pump head를 손으로 돌리는 비상 장치. Backup drive도 같은 용도.', ['hand crank']],
+  deair: ['De-air', 'Circuit 안 공기를 빼내는 것. Oxygenator purge port 등으로 bubble을 모아 제거한다.', ['de-air']],
+  clampcut: ['Clamp-and-cut', 'Circuit 일부를 바꿀 때 양쪽을 clamp하고 tubing을 잘라 새 부품을 연결하는 방법.', ['clamp-and-cut']],
+};
+
+// fallback responses when a case does not override an action
+const GEN = {
+  inspect: { msg: '라인 고정 양호, 육안상 clot·air 없음, chattering 없음. drainage cannula는 검붉고 return cannula는 선홍색임.' },
+  post_gas: { msg: v => `oxygenator 전 SO₂ ${r(v.preSat)}%, FdO₂ 1.0에서 oxygenator 후 PO₂ ${r(v.postO2)} mmHg. 막 기능 정상.` },
+  abg_right: { msg: (v, sc) => `${sc.mode === 'VA' ? '우측 radial artery ' : ''}ABG: PaO₂ ${pao2(v.spo2)}, PaCO₂ ${r(v.paco2)}, lactate ${v.lactate.toFixed(1)} mmol/L.` },
+  labs: { msg: v => `pfHb ${r(v.pfhb)} mg/dL, LDH 410 U/L, fibrinogen 240 mg/dL, PLT 108k, anti-Xa 0.32 IU/mL, lactate ${v.lactate.toFixed(1)}.` },
+  echo: { msg: 'cannula tip 위치 적절. pericardial effusion 없음. 심실 기능 어제와 변화 없음.' },
+  cxr: { msg: '어제 사진과 비교해 새로운 변화 없음. cannula 위치 예상대로임.' },
+  check_gas: { msg: '벽 O₂ → blender (FdO₂ 1.0) → flowmeter → tubing 모두 연결됨. Gas 배출구 열려 있고 약간의 결로 있음.' },
+  rpm_up: { msg: 'RPM +300. Flow 약간 증가했으나 근본 문제는 그대로임.', off: { rpm: 300, flow: .3 }, pen: 3 },
+  rpm_down: { msg: 'RPM −300. Flow 감소, 근본 문제는 그대로임.', off: { rpm: -300, flow: -.3 }, pen: 3 },
+  clamp_stop: { msg: '이유 없이 환자를 support에서 이탈시킴. 30초 후 재가동, 혈압 하강 동반.', sev: .2, pen: 15 },
+  hand_crank: { msg: 'console 정상 작동 중. Hand crank 불필요.', pen: 5 },
+  fix_kink: { msg: '라인 전 구간 확인함. 꺾인 곳 없음.', pen: 2 },
+  deair: { msg: 'circuit 내 air 없음.', pen: 3 },
+  sweep_up: { msg: 'Sweep +2 L/min. PaCO₂ 감소, 산소화는 변화 없음.', off: { sweep: 2, paco2: -5 }, pen: 1 },
+  reconnect_o2: { msg: 'Gas 공급은 이미 연결되어 흐르고 있었음.', pen: 1 },
+  vent_up: { msg: 'FiO₂ 1.0, PEEP 증가. SpO₂ 약간 변화, 대신 VILI 위험 증가.', pen: 2 },
+  fluid: { msg: '500 mL 투여. 변화 미미. Volume overload 주의.', pen: 2 },
+  inotrope: { msg: 'Dobutamine 시작. HR 상승, 문제는 그대로임.', off: { hr: 8 }, pen: 3 },
+  reposition: { msg: '명확한 적응증 없이 cannula 조작함. 삽입부 oozing, 호전 없음.', sev: .05, pen: 6 },
+  change_oxy: { msg: '적응증 없이 oxygenator 교체: 60초간 flow 중단, 이득 없음.', sev: .1, pen: 10 },
+  change_pump: { msg: '적응증 없이 pump head 교체: 잠시 flow 중단, 이득 없음.', sev: .1, pen: 10 },
+  vent_lv: { msg: (v, sc) => sc.mode === 'VV' ? 'VV ECMO에서는 적응증 없음: unloading할 retrograde aorta flow가 없음.' : 'LV distension 근거 없이 침습적 LV device 삽입함. 출혈·하지 허혈 위험.', pen: 10 },
+  convert: { msg: '명확한 적응증 없이 cannula 추가 삽입함. 출혈·감염 위험.', pen: 10 },
+};
+
+const CASES = [
+  { id: 'suck', mode: 'VV', day: 4, title: 'drainage 부족 (hypovolemia)',
+    vig: '54세 남자, influenza ARDS. VV ECMO 4일째, femoral 25 Fr drainage, 우측 IJ 19 Fr return. Furosemide 지속 주입 중, 24시간 net −2.4 L.',
+    alarm: 'Flow 2–4 L/min 사이로 흔들림, drainage cannula 떨림',
+    a: { rpm: 3400, flow: 4.4, pVen: -70, pInt: 225, pArt: 200, hr: 102, sys: 112, dia: 62, spo2: 92, preSat: 66 },
+    b: { flow: 2.2, pVen: -175, pInt: 120, pArt: 108, hr: 138, sys: 84, dia: 46, spo2: 76, pfhb: 40, lactate: 3.8 },
+    sev0: .35, decay: .005, jit: { flow: .7, pVen: 25 }, keys: ['rpm_down', 'fluid'],
+    act: {
+      rpm_down: { msg: 'RPM 3,400 → 3,000. pump 전 압력 완화, chattering 가라앉음. Flow 안정됨.', sev: -.25, off: { rpm: -400, flow: -.3 } },
+      fluid: { msg: 'Albumin/crystalloid 500 mL 투여. P_ven negative pressure 감소, flow 안정. 이뇨제 중단.', sev: -.3 },
+      rpm_up: { msg: 'Suction 악화: P_ven −180 mmHg 미만, 라인이 튐. Cavitation·hemolysis 위험.', sev: .25, pen: 10, off: { rpm: 300 } },
+      inspect: { msg: 'drainage cannula가 눈에 띄게 떨림(“chattering”). Clot·air 없음. 환자 보채며 기침함.' },
+      echo: { msg: 'IVC 작고 collapse됨. drainage cannula tip은 IVC–RA junction에 적절히 위치. 삼출 없음.' },
+      reposition: { msg: 'Echo상 tip 위치 이미 적절함. 조작은 이득 없이 출혈 위험만 더함.', pen: 6 },
+      labs: { msg: v => `Hb 7.4 g/dL (8.6에서 감소), pfHb ${r(v.pfhb)} mg/dL, lactate ${v.lactate.toFixed(1)}. hemoconcentration 없음, volume과 Hb 모두 낮음.` },
+    },
+    teach: ['pump 전 압력이 매우 negative pressure(< −100 mmHg)이면서 flow가 흔들리면 정맥 유입이 pump 요구량을 따라가지 못하는 상태다.',
+      '먼저 RPM을 낮춰 suction을 멈추고 원인을 찾는다: hypovolemia, tamponade, pneumothorax, 복강내 고혈압, 기침, cannula 위치 이상.',
+      'P_ven이 이미 매우 negative pressure일 때 낮은 flow를 RPM 증가로 쫓지 않는다. Chattering, hemolysis, 혈관 흡착(suck-down)이 악화된다.',
+      'Volume을 보충하고(Hb 낮으면 RBC), 이뇨제를 중단하고, 기침하는 환자는 진정한다.'] },
+
+  { id: 'oxy', mode: 'VV', day: 12, title: 'oxygenator clot / 막 기능 부전',
+    vig: '61세 여자, COVID-19 ARDS. VV ECMO 12일째, 처음 oxygenator 그대로 사용 중. Heparin 지속 주입, aPTT 45–55초.',
+    alarm: 'oxygenator 전 압력 상승, SpO₂ 서서히 하강',
+    a: { rpm: 3600, flow: 4.6, pVen: -65, pInt: 250, pArt: 225, spo2: 92, postO2: 420, paco2: 44 },
+    b: { pInt: 345, pArt: 232, flow: 4.0, spo2: 79, postO2: 95, paco2: 66, hr: 126, lactate: 2.8 },
+    sev0: .3, decay: .004, keys: ['post_gas', 'change_oxy'],
+    act: {
+      post_gas: { msg: v => `FdO₂ 1.0에서 oxygenator 후 PO₂ ${r(v.postO2)} mmHg (기대치 > 300), PCO₂ ${r(v.paco2 - 6)}. 막 gas exchange 실패.` },
+      labs: { msg: 'D-dimer 28 µg/mL (9에서 상승), fibrinogen 110 mg/dL (260에서 감소), PLT 62k (105k에서 감소), pfHb 22 mg/dL. oxygenator 내 소모성 응고.' },
+      inspect: { msg: '플래시로 비추면 oxygenator 유입부 모서리를 따라 검은 clot 침착이 보임. Gas 배출구 열려 있음.' },
+      sweep_up: { msg: 'PaCO₂ 약간 감소, 산소화 변화 없음. 실패한 막에 대한 임시방편일 뿐임.', sev: -.03, pen: 2, off: { sweep: 2, paco2: -4 } },
+      rpm_up: { msg: 'Flow를 올리자 oxygenator 전 압력 더 상승. oxygenator 후 PO₂ 변화 없음.', sev: .05, pen: 3, off: { rpm: 300, flow: .2, pInt: 20 } },
+      vent_up: { msg: '새 oxygenator priming하는 동안 SpO₂ 약간 버팀. 자가 폐 기여는 적음.', sev: -.05 },
+      change_oxy: { msg: 'oxygenator 교체함 (clamp-and-cut, flow 중단 ~60초, ventilator full support). ΔP 22 mmHg, oxygenator 후 PO₂ 470.', sev: -.6 },
+    },
+    teach: ['Flow가 일정한데 ΔP(P_int − P_art)가 상승하면 oxygenator clot이다. 단일 값보다 추세를 본다.',
+      'FdO₂ 1.0에서 oxygenator 후 gas로 확인한다: PO₂ < 150–200 mmHg이면 막 기능 부전이다.',
+      '소모성 coagulopathy를 확인한다: D-dimer 상승, fibrinogen·혈소판 감소.',
+      '교체를 계획한다: priming된 oxygenator를 베드사이드에 준비, 라인당 clamp 2개, ventilator full support, 팀 브리핑.'] },
+
+  { id: 'pump', mode: 'VA', day: 6, title: 'pump head clot과 hemolysis',
+    vig: '47세 남자, anterior MI로 인한 cardiogenic shock. Femoral VA ECMO 6일째. groin 출혈로 heparin 18시간째 중단 중.',
+    alarm: 'RPM 고정인데 flow 감소, 소변이 콜라색으로 변함',
+    a: { rpm: 3600, flow: 4.0, pVen: -55, pInt: 245, pArt: 220, hr: 96, pfhb: 12, lactate: 1.8 },
+    b: { flow: 2.9, pInt: 195, pArt: 175, sys: 74, dia: 62, hr: 122, pfhb: 160, lactate: 5.5 },
+    sev0: .3, decay: .004, keys: ['labs', 'change_pump'],
+    act: {
+      labs: { msg: v => `Plasma free Hb ${r(v.pfhb)} mg/dL (> 50이면 조치), LDH 2,850 U/L, haptoglobin < 10 mg/dL, K⁺ 5.6. 혈관내 hemolysis.` },
+      inspect: { msg: 'pump에서 갈리는 듯한 고음의 소리. 플래시로 보면 pump 유입부 bearing에 흰색-붉은색 침착물. console 전력 소모 25% 증가.' },
+      change_pump: { msg: 'pump head 교체함. 3,600 RPM에서 flow 4.1 L/min, 소리 정상. 재검 시 pfHb 감소 중.', sev: -.6 },
+      rpm_up: { msg: 'Flow는 거의 변하지 않고 전력 소모만 증가. clot에 shear 증가: hemolysis 악화.', sev: .15, pen: 8, off: { rpm: 300 } },
+      change_oxy: { msg: 'ΔP는 정상이었음. Clot은 pump에 있음. hemolysis 지속.', sev: .05, pen: 6 },
+    },
+    teach: ['같은 RPM에서 flow 감소, 전력 증가, 비정상 pump 소음, 짙은 소변은 pump head clot을 시사한다.',
+      'Plasma free Hb(> 50 mg/dL이면 조치), LDH, haptoglobin, K⁺를 확인하고 신장을 보호한다.',
+      'pump head나 circuit를 교체한다. RPM을 올리면 shear와 hemolysis가 늘어난다.',
+      '유발 요인을 찾는다: anticoagulation 중단, 장시간 저유량.'] },
+
+  { id: 'recirc', mode: 'VV', day: 0, title: 'recirculation (cannula tip 간격 부족)',
+    vig: '38세 여자, pneumococcal ARDS. 2시간 전 당직팀이 femoro-femoral VV ECMO (25 Fr drainage, 21 Fr return) 삽입함.',
+    alarm: 'ECMO flow 5.0 L/min인데도 SpO₂ 80대 초반',
+    a: { rpm: 3800, flow: 5.0, pVen: -60, pInt: 270, pArt: 245, spo2: 86, preSat: 84, hr: 112, sys: 118, dia: 64, postO2: 480 },
+    b: { spo2: 72, hr: 136, sys: 96, dia: 50, preSat: 90, lactate: 4.2 },
+    sev0: .45, decay: .003, keys: ['post_gas', 'reposition'],
+    act: {
+      post_gas: { msg: v => `oxygenator 전 SO₂ ${r(v.preSat)}% (실제 혼합정맥이면 ~65%여야 함). oxygenator 후 PO₂ ${r(v.postO2)} mmHg. oxygenator는 정상이나 drainage되는 혈액이 이미 산소화됨: recirculation.` },
+      inspect: { msg: 'drainage cannula와 return cannula가 거의 같은 선홍색임.' },
+      echo: { msg: '두 cannula tip 모두 간내 IVC에 있고 간격 약 4 cm. Color Doppler상 return jet이 drainage port로 흘러 들어감.' },
+      cxr: { msg: '복부 사진: drainage·return tip이 T12–L1에서 겹침.' },
+      rpm_up: { msg: 'Flow 5.5 L/min이지만 SpO₂ 더 떨어짐: return된 혈액이 그대로 다시 drainage됨.', sev: .1, pen: 6, off: { rpm: 300, flow: .5 } },
+      rpm_down: { msg: 'recirculation 분율 약간 감소. 전체 산소 운반량은 거의 변화 없음.', sev: -.03, off: { rpm: -300, flow: -.4 } },
+      reposition: { msg: 'TEE 유도하에 drainage cannula를 간하부 IVC로 빼고 return cannula를 RA로 전진. Tip 간격 12 cm. oxygenator 전 SO₂ 66%, SpO₂ 93%.', sev: -.6, off: { preSat: -18, spo2: 7 } },
+      vent_up: { msg: 'ventilator 압력 올려 SpO₂ 약간 상승. cannula 배치 문제는 그대로임.', sev: -.03, pen: 2 },
+    },
+    teach: ['Flow가 충분하고 oxygenator도 정상인데 SpO₂가 낮으면 recirculation을 의심한다.',
+      '단서: oxygenator 전 포화도가 oxygenator 후에 가깝고(> 75–80%) 두 라인 색이 같다.',
+      '배치를 교정한다: tip 간격 ≥ 10 cm (또는 dual-lumen cannula를 삼첨판 방향으로), echo나 X-ray로 확인한다.',
+      'Flow를 올리면 recirculation도 늘어난다. 해결책이 아니다.'] },
+
+  { id: 'harlequin', mode: 'VA', day: 5, title: '차등 hypoxemia (North–South / Harlequin)',
+    vig: '56세 남자, fulminant myocarditis. Femoral VA ECMO 5일째. LV 기능 회복 중, 새로 생긴 양측 침윤. ventilator FiO₂ 0.4, PEEP 5.',
+    alarm: '우측 손 SpO₂ 82%, 발가락 probe 99%',
+    a: { rpm: 3200, flow: 3.0, pVen: -40, pInt: 200, pArt: 180, sys: 108, dia: 70, spo2: 86, hr: 98, postO2: 450 },
+    b: { spo2: 70, hr: 122, lactate: 3.6 },
+    sev0: .4, decay: .0035, keys: ['abg_right', 'vent_up', 'convert'],
+    act: {
+      abg_right: { msg: v => `우측 radial artery ABG: PaO₂ ${pao2(v.spo2)} mmHg, PaCO₂ 52. oxygenator 후 PO₂ 450. 자가 cardiac output이 산소화 안 된 혈액을 coronary artery와 뇌로 보냄.` },
+      echo: { msg: 'LV EF ~35%로 회복 중, aortic valve 매 박동 열림. Mixing zone은 aortic arch.' },
+      cxr: { msg: '양측 폐포 침윤, 어제보다 악화.' },
+      vent_up: { msg: 'FiO₂ 1.0, PEEP 12: 우측 손 SpO₂ 몇 포인트 상승. 호전됐으나 불충분.', sev: -.2, off: { spo2: 3 } },
+      rpm_up: { msg: 'Flow 3.6 L/min: mixing point가 aortic arch 쪽으로 약간 이동. 부분적 효과, LV afterload 증가.', sev: -.08, off: { rpm: 400, flow: .6 } },
+      convert: { msg: 'return limb을 분지해 우측 IJ cannula 추가 (V-AV). 산소화된 혈액이 pulmonary circulation으로 들어감. 우측 손 SpO₂ 96%.', sev: -.45, off: { spo2: 8 } },
+      sweep_up: { msg: 'oxygenator 후 혈액은 이미 완전 포화 상태였음. 문제는 막이 아니라 혈액이 가는 곳임.', pen: 3, off: { sweep: 2, paco2: -4 } },
+      inotrope: { msg: '자가 cardiac output 증가로 mixing point가 더 하류로 밀림. 우측 손 SpO₂ 하강.', sev: .05, pen: 4 },
+    },
+    teach: ['Femoral VA ECMO + 회복 중인 심장 + 나쁜 폐 = North–South (Harlequin) syndrome.',
+      '우측 radial artery SpO₂ / ABG를 모니터한다. coronary artery와 뇌의 산소화를 반영한다.',
+      '단계적으로 올린다: ventilator 최적화(FiO₂, PEEP), ECMO flow 증가, 이후 IJ return cannula 추가(V-AV) 또는 return을 axillary artery로 옮긴다.',
+      'Sweep을 올려도 소용없다. oxygenator 출구 혈액은 이미 포화되어 있다.'] },
+
+  { id: 'lv', mode: 'VA', day: 0, title: 'VA ECMO 중 LV distension',
+    vig: '64세 여자, 원내 cardiac arrest 후 허혈성 cardiogenic shock. Femoral VA ECMO 6시간째.',
+    alarm: '동맥 pulse pressure 4 mmHg, ETT에서 분홍색 거품 secretion',
+    a: { rpm: 3800, flow: 4.5, pVen: -50, pInt: 260, pArt: 235, sys: 78, dia: 74, spo2: 93, hr: 88 },
+    b: { sys: 68, dia: 66, spo2: 78, hr: 130, lactate: 6 },
+    sev0: .4, decay: .004, keys: ['echo', 'vent_lv'],
+    act: {
+      echo: { msg: 'LV 확장, spontaneous echo contrast(“smoke”), aortic valve 계속 닫혀 있음, severe MR. ECMO afterload에 의한 LV distension.' },
+      cxr: { msg: '새로 생긴 양측 폐문 주위 pulmonary edema.' },
+      inotrope: { msg: 'Dobutamine 5 µg/kg/min: aortic valve 간헐적으로 열림. Pulse pressure ~10 mmHg.', sev: -.15, off: { sys: 6, dia: -2 } },
+      rpm_down: { msg: 'Flow 3.5 L/min: afterload 감소, 약간의 박동성. 말단 장기 관류 주의.', sev: -.1, off: { rpm: -400, flow: -1, sys: 4 } },
+      rpm_up: { msg: 'retrograde flow 증가로 afterload 증가: pulse pressure 평탄, secretion 악화.', sev: .15, pen: 8, off: { rpm: 300, flow: .3 } },
+      vent_lv: { msg: 'Impella CP 삽입 (ECPELLA). LV 감압, smoke 소실, secretion 마름.', sev: -.5, off: { sys: 14, dia: -6 } },
+      vent_up: { msg: 'PEEP 10으로 pulmonary edema 약간 호전. 근본 해결책은 아님.', sev: -.03 },
+    },
+    teach: ['Femoral retrograde flow는 LV afterload를 높인다. aortic valve를 열지 못하는 약한 LV는 확장되어 pulmonary edema와 LV clot이 생긴다.',
+      '경고 신호: pulse pressure < 10 mmHg, echo상 aortic valve 닫힘, LV 내 smoke, 거품 secretion.',
+      '초기 조치: 관류를 유지하는 최저 ECMO flow, inotrope, PEEP. 지속되면 unloading한다: IABP, Impella, atrial septostomy 또는 수술적 vent.',
+      'Flow를 올리면 악화된다.'] },
+
+  { id: 'air', mode: 'VA', day: 1, title: 'drainage cannula air 유입',
+    vig: '70세 남자, 심장수술 후 shock. Femoral VA ECMO 1일째. 방금 drainage cannula stopcock에서 채혈함.',
+    alarm: 'Bubble detector 알람 — air가 pump 쪽으로 이동 중',
+    a: { rpm: 3500, flow: 4.0, pVen: -55, sys: 88, dia: 72, hr: 92, spo2: 97 },
+    b: { flow: 1.2, sys: 52, dia: 40, hr: 44, spo2: 70, lactate: 6 },
+    sev0: .3, decay: .02, keys: ['clamp_stop', 'deair'],
+    act: {
+      clamp_stop: { msg: 'return cannula clamp, pump 정지. air가 oxygenator 출구 전에서 멈춤. 환자 support 이탈 상태: ventilator full support, vasopressor 시작.', sev: -.35, off: { rpm: -3500, flow: -4, pVen: 55, pInt: -200, pArt: -190 } },
+      deair: { needs: 'clamp_stop', msg: 'Stopcock 닫음. bubble을 oxygenator purge port로 모아 aspiration, circuit 내 bubble 없음. 1,500 RPM으로 재가동 후 clamp 해제.', sev: -.5, off: { rpm: 3500, flow: 4, pVen: -55, pInt: 200, pArt: 190 },
+        fail: { msg: '돌아가는 circuit는 de-air할 수 없음: pump가 계속 air를 환자 쪽으로 끌어감. 먼저 clamp하고 정지할 것.', sev: .1, pen: 10 } },
+      rpm_up: { msg: 'air가 더 빨리 pump로 빨려 들어가 oxygenator를 통과함. 동맥 air embolism 위험.', sev: .4, pen: 20 },
+      rpm_down: { msg: 'VA에서 RPM을 낮추면 backflow 위험이 있고 air는 계속 이동 중. Clamp하고 정지할 것.', sev: .05, pen: 5 },
+      inspect: { msg: 'drainage cannula 3-way stopcock 열려 있음. pump 입구에 거품.' },
+      vent_up: { msg: 'ECMO 이탈 중 ventilator full support로 전환.', sev: -.05 },
+    },
+    teach: ['drainage(negative pressure) 쪽에서는 stopcock, 금 간 connector, cannula 삽입부 등 모든 틈으로 air가 빨려 들어온다.',
+      '즉시: return cannula clamp, pump 정지, ventilator full support, vasopressor (VA).',
+      '유입부를 막고 de-air(oxygenator purge port, bubble을 밀어내기)한 뒤, 재가동 전 하류에 air가 없는지 확인한다.',
+      'air가 환자에게 들어갔다면: 두부 하강 자세, 100% O₂, hyperbaric oxygen therapy를 고려한다.'] },
+
+  { id: 'gas', mode: 'VV', day: 2, title: 'Sweep gas 분리',
+    vig: '45세 남자, aspiration ARDS. VV ECMO 2일째. 방금 CT 다녀와 침대를 제자리로 옮김.',
+    alarm: 'SpO₂ 빠르게 하강, return cannula가 drainage cannula만큼 검붉음',
+    a: { rpm: 3600, flow: 4.5, pVen: -60, pInt: 240, pArt: 215, spo2: 88, hr: 108, sys: 120, dia: 66, postO2: 44, paco2: 48 },
+    b: { spo2: 62, hr: 146, sys: 90, dia: 50, postO2: 40, paco2: 82, lactate: 4 },
+    sev0: .35, decay: .012, keys: ['check_gas', 'reconnect_o2'],
+    act: {
+      check_gas: { msg: 'Flowmeter는 4 L/min이지만 침대 뒤에서 gas tubing이 oxygenator 입구에서 빠져 있음. 막에 gas가 전달되지 않음.' },
+      post_gas: { msg: v => `oxygenator 후 PO₂ ${r(v.postO2)} mmHg, PCO₂ ${r(v.paco2 + 4)}: 정맥혈과 동일. Gas exchange 없음.` },
+      inspect: { msg: 'return cannula가 drainage cannula만큼 검붉음. oxygenator 배출구에 결로 없음.' },
+      reconnect_o2: { msg: 'Gas 라인 재연결 후 고정. oxygenator 후 PO₂ 450, return cannula 선홍색, SpO₂ 회복 중.', sev: -.7, off: { postO2: 400, paco2: -6 } },
+      sweep_up: { msg: 'Flowmeter를 올림. 변화 없음: gas가 oxygenator에 도달하지 않음.', pen: 4 },
+      change_oxy: { msg: '불필요한 oxygenator 교체: flow 60초 중단, 여전히 gas 미연결.', sev: .15, pen: 10 },
+      vent_up: { msg: 'ventilator FiO₂ 1.0으로 몇 초 시간을 범.', sev: -.05 },
+    },
+    teach: ['두 라인이 똑같이 검붉으면 산소 전달이 없다는 뜻이다. 가장 빨리 해결되는 gas 공급부터 확인한다.',
+      'Gas 경로를 따라간다: 벽 O₂ → blender → flowmeter → tubing → oxygenator 입구. 침대 이동이나 이송 중 분리가 잦다.',
+      'oxygenator 후 PO₂ ≈ 정맥혈이면 확진이다. oxygenator 교체는 도움이 안 된다.',
+      '모든 ECMO 침상에 O₂ 실린더와 여분 gas tubing을 둔다.'] },
+
+  { id: 'power', mode: 'VA', day: 3, title: 'console 전원 차단 (pump 정지)',
+    vig: '58세 남자, refractory VT storm. Femoral VA ECMO 3일째. 방금 console 화면이 꺼짐.',
+    alarm: 'pump 정지 — 정방향 flow 없음',
+    a: { rpm: 0, flow: -.6, pVen: 8, pInt: 55, pArt: 55, sys: 62, dia: 50, hr: 128, spo2: 86 },
+    b: { sys: 32, dia: 22, hr: 42, spo2: 60, lactate: 7 },
+    sev0: .3, decay: .015, keys: ['clamp_stop', 'hand_crank'],
+    act: {
+      clamp_stop: { msg: 'return cannula clamp: 동맥 cannula를 통한 backflow 멈춤. 환자는 여전히 ECMO support 없음.', sev: -.15, off: { flow: .6 } },
+      hand_crank: { needs: 'clamp_stop', msg: 'pump head를 hand crank로 옮겨 3,200 RPM까지 돌린 후 clamp 해제. Flow 3.4 L/min. perfusionist가 새 console 가져오는 중.', sev: -.6, off: { rpm: 3200, flow: 3.4, pVen: -62, pInt: 175, pArt: 150, sys: 30, dia: 20 },
+        fail: { msg: '~1,500 RPM 미만으로 crank하면서 clamp 해제: 동맥 cannula에서 혈액 backflow. 먼저 clamp할 것.', sev: .1, pen: 10 } },
+      inspect: { msg: '침대 이동 중 전원 코드가 벽에서 빠졌고 배터리 방전됨 (앞서 저배터리 알람을 꺼 둠).' },
+      rpm_up: { msg: 'console이 꺼져 있어 다이얼이 작동하지 않음.', pen: 4 },
+      vent_up: { msg: 'ECMO 이탈 중 ventilator full support로 전환.', sev: -.04 },
+      inotrope: { msg: 'Epinephrine bolus: 일시적 혈압 상승.', sev: -.04 },
+    },
+    teach: ['VA ECMO에서 centrifugal pump가 멈추면 동맥 cannula로 혈액이 backflow한다. 즉시 return cannula를 clamp한다.',
+      'pump head를 hand crank나 백업 드라이브로 옮기고 ~1,500 RPM 이상으로 올린 뒤 clamp를 푼다.',
+      '그동안 ventilator와 vasopressor로 버티고 perfusionist를 호출한다.',
+      '예방: console은 비상(빨간색) 콘센트에 연결, 매 근무조 배터리 확인, 배터리 알람은 절대 끄지 않는다.'] },
+
+  { id: 'kink', mode: 'VV', day: 7, title: 'return cannula 폐쇄 (kink)',
+    vig: '50세 여자, VV ECMO 7일째. 간호팀이 방금 prone position으로 돌림.',
+    alarm: 'oxygenator 후 압력 상승, flow 감소',
+    a: { rpm: 3500, flow: 4.4, pVen: -55, pInt: 240, pArt: 218, spo2: 92 },
+    b: { flow: 2.3, pVen: -30, pInt: 430, pArt: 410, spo2: 78, hr: 128, lactate: 3.2 },
+    sev0: .4, decay: .006, keys: ['inspect', 'fix_kink'],
+    act: {
+      inspect: { msg: 'Prone 후 return cannula가 환자 좌측 어깨 밑에서 꺾여 침대 난간 쪽으로 팽팽히 당겨져 있음.' },
+      fix_kink: { msg: '라인 풀고 두 군데 재고정. P_art 215 mmHg, flow 4.4 L/min.', sev: -.7 },
+      rpm_up: { msg: '압력 450 mmHg 넘게 상승, flow 증가는 미미. Connector나 oxygenator 파열 위험.', sev: .15, pen: 8, off: { rpm: 300 } },
+      change_oxy: { msg: 'oxygenator ΔP는 정상이었고 P_int와 P_art가 모두 높았음. 폐쇄는 하류에 있음.', sev: .1, pen: 10 },
+    },
+    teach: ['ΔP는 정상인데 P_int와 P_art가 모두 높으면 oxygenator 이후 폐쇄다: return cannula kink, 풀지 않은 clamp, 위치 이상, 환자 측 고압.',
+      'ΔP가 높으면 oxygenator, 둘 다 높으면 하류 문제다.',
+      '체위 변경, 이송, 시술 후마다 라인을 확인한다. 두 군데 고정한다.',
+      '폐쇄에 맞서 RPM을 올리지 않는다: 파열과 hemolysis 위험.'] },
+];
+
+const TILES_C = [
+  ['rpm', 'pump', 'RPM', 0, '--c-pump', v => false],
+  ['flow', 'Flow', 'L/min', 1, '--c-flow', v => v.flow < 2.5],
+  ['pVen', 'P ven', 'mmHg', 0, '--c-press', v => v.pVen < -100],
+  ['pInt', 'P int', 'mmHg', 0, '--c-press', v => v.pInt > 350],
+  ['pArt', 'P art', 'mmHg', 0, '--c-press', v => v.pArt > 350],
+  ['dP', 'ΔP oxy', 'mmHg', 0, '--c-dp', v => v.dP > 60],
+  ['sweep', 'Sweep', 'L/min', 1, '--c-pump', v => false],
+];
+const TILES_P = [
+  ['hr', 'HR', 'bpm', 0, '--c-hr', v => v.hr > 130 || v.hr < 50],
+  ['abp', 'ABP', 'mmHg', 0, '--c-abp', v => v.map < 60 || v.sys - v.dia < 10],
+  ['spo2', 'SpO₂', '%', 0, '--c-spo2', v => v.spo2 < 88],
+];
+
+const $ = id => document.getElementById(id);
+let sc, sev, off, done, t, pen, over, resolved, paused, timer, hist, harms;
+
+function vals(noise) {
+  const base = sc.mode === 'VA' ? { ...BASE, ...VA_BASE } : BASE, v = {};
+  for (const k of KEYS) { const a = sc.a[k] ?? base[k], b = sc.b[k] ?? a; v[k] = a + (b - a) * sev + (off[k] || 0); }
+  if (noise) {
+    for (const k in sc.jit || {}) v[k] += (Math.random() * 2 - 1) * sc.jit[k] * sev;
+    v.flow += (Math.random() - .5) * .08; v.pVen += (Math.random() - .5) * 3; v.pInt += (Math.random() - .5) * 3; v.pArt += (Math.random() - .5) * 3; v.hr += (Math.random() - .5) * 2;
+  }
+  v.rpm = Math.max(0, v.rpm); v.spo2 = Math.min(100, v.spo2); v.postO2 = Math.max(35, v.postO2);
+  v.dP = v.pInt - v.pArt; v.map = v.dia + (v.sys - v.dia) / 3;
+  return v;
+}
+
+function mmss(s) { return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0'); }
+
+function buildTiles(el, list) {
+  el.innerHTML = list.map(([k, lb, u, , c]) =>
+    `<div class="tile" id="tile-${k}"><div class="lb">${GLOSS[k] ? `<button type="button" class="term" data-g="${k}">${lb}</button>` : `<span>${lb}</span>`}<span>${u}</span></div><div class="v" style="color:var(${c})" id="v-${k}">--</div><canvas id="cv-${k}"></canvas></div>`).join('');
+}
+
+function spark(k, color) {
+  const cv = $('cv-' + k), h = hist[k]; if (!cv || h.length < 2) return;
+  const w = cv.clientWidth, ht = cv.clientHeight, dpr = devicePixelRatio || 1;
+  if (cv.width !== w * dpr) { cv.width = w * dpr; cv.height = ht * dpr; }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, ht);
+  let lo = Math.min(...h), hi = Math.max(...h); if (hi - lo < 1e-6) { hi += 1; lo -= 1; }
+  g.strokeStyle = color; g.lineWidth = 1.5; g.beginPath();
+  h.forEach((y, i) => { const x = i / 89 * w, yy = ht - 2 - (y - lo) / (hi - lo) * (ht - 4); i ? g.lineTo(x, yy) : g.moveTo(x, yy); });
+  g.stroke();
+}
+
+function lineColor(f) { // f 0 = venous dark, 1 = arterial bright
+  f = Math.max(0, Math.min(1, f));
+  const a = [84, 18, 32], b = [226, 44, 54];
+  return `rgb(${a.map((x, i) => r(x + (b[i] - x) * f)).join(',')})`;
+}
+
+function render() {
+  const v = vals(true), cs = getComputedStyle(document.documentElement);
+  for (const [k, , , d, c, al] of [...TILES_C, ...TILES_P]) {
+    const el = $('v-' + k);
+    if (k === 'abp') el.textContent = `${r(v.sys)}/${r(v.dia)} (${r(v.map)})`;
+    else el.textContent = v[k].toFixed(d);
+    $('tile-' + k).classList.toggle('al', al(v));
+    const hv = k === 'abp' ? v.map : v[k];
+    (hist[k] ||= []).push(hv); if (hist[k].length > 90) hist[k].shift();
+    spark(k, cs.getPropertyValue(c).trim());
+  }
+  $('v-abp').style.fontSize = '1.7rem';
+  $('mini').innerHTML = [['flow', 'Flow'], ['pVen', 'P ven'], ['spo2', 'SpO₂'], ['abp', 'MAP']].map(([k, lb]) =>
+    `<div><span>${lb}</span><b class="${$('tile-' + k).classList.contains('al') ? 'al' : ''}">${k === 'abp' ? r(v.map) : $('v-' + k).textContent}</b></div>`).join('');
+  $('sw-d').style.background = lineColor((v.preSat - 60) / 35);
+  $('sw-r').style.background = lineColor((v.postO2 - 40) / 200);
+  $('clock').textContent = mmss(t);
+  const p = 1 - sev, bar = $('traj');
+  bar.style.width = (p * 100).toFixed(0) + '%';
+  bar.style.background = p > .6 ? 'var(--ok)' : p > .3 ? 'var(--warn)' : 'var(--alarm)';
+  $('trajtxt').textContent = resolved ? '회복 중' : p > .6 ? '보상 중' : p > .3 ? '악화 중' : '위중';
+  const bn = $('banner');
+  bn.className = 'banner' + (resolved ? ' ok' : sev > .7 ? ' crit' : '');
+  bn.textContent = resolved ? '문제 교정됨. 환자 안정화 중…' : '⚠ ' + sc.alarm;
+}
+
+function log(text, cls) {
+  const li = document.createElement('li'); li.className = cls || '';
+  li.innerHTML = `<b>${mmss(t)}</b>`; const sp = document.createElement('span'); linkify(sp, text); li.append(sp);
+  $('log').prepend(li);
+  toast(text, cls);
+}
+
+function act(id) {
+  if (over) return;
+  const A = ACT[id];
+  if (!A.dx && !A.rep && done.has(id)) { log(`${A.label}: 이미 시행함.`); return; }
+  // repeatable actions only get the case-specific effect once
+  let res = (A.rep && done.has(id) ? null : sc.act[id]) || GEN[id], ok = true;
+  if (res.needs && !done.has(res.needs)) { res = res.fail; ok = false; }
+  const msg = typeof res.msg === 'function' ? res.msg(vals(false), sc) : res.msg;
+  if (A.dx && done.has(id)) { log(`${A.label} (반복): ${msg}`, 'dx'); return; }
+  const ds = res.sev || 0, p = res.pen || 0;
+  sev = Math.max(0, Math.min(1, sev + ds)); pen += p;
+  for (const k in res.off || {}) off[k] = (off[k] || 0) + res.off[k];
+  if (p >= 5) harms.push(`${A.label}: ${msg}`);
+  if (ok) done.add(id);
+  const li = `${A.label} → ${msg}`;
+  log(li, A.dx ? 'dx' : ds < 0 ? 'good' : (p >= 5 || ds > 0) ? 'bad' : '');
+  document.querySelector(`[data-a="${id}"]`).classList.toggle('used', done.has(id));
+  if (!resolved && sc.keys.every(k => done.has(k))) { resolved = true; log('핵심 조치 모두 완료. 환자 안정화 중.', 'good'); }
+  if (sev >= 1) end(false);
+  render();
+}
+
+function tick() {
+  if (paused || over) return;
+  t++;
+  if (resolved) { sev = Math.max(0, sev - .05); if (sev <= 0) return end(true); }
+  else { sev += sc.decay; if (sev >= 1) { sev = 1; render(); return end(false); } }
+  render();
+}
+
+function start(c) {
+  sc = c; sev = c.sev0; off = {}; done = new Set(); t = 0; pen = 0; over = false; resolved = false; paused = false; hist = {}; harms = [];
+  $('pick').hidden = true; $('debrief').hidden = true; $('sim').hidden = false;
+  $('s-meta').textContent = `증례 ${String(CASES.indexOf(c) + 1).padStart(2, '0')} · ${c.mode} ECMO · ${c.day ? c.day + '일째' : '삽입 당일'}`;
+  linkify($('s-vig'), c.vig);
+  buildTiles($('t-circ'), TILES_C); buildTiles($('t-pt'), TILES_P);
+  const groups = [...new Set(ACTIONS.map(a => a.group))];
+  $('acts').innerHTML = groups.map(g => `<h4>${g}</h4><div class="ab">${ACTIONS.filter(a => a.group === g).map(a =>
+    `<button class="${a.dx ? 'dx' : ''}" data-a="${a.id}">${a.id === 'abg_right' && c.mode === 'VA' ? '우측 radial artery ABG' : a.label}</button>`).join('')}</div>`).join('');
+  $('log').innerHTML = ''; log(`알람: ${c.alarm}.`, 'bad');
+  $('pause').textContent = '일시정지';
+  clearInterval(timer); timer = setInterval(tick, 1000);
+  tab('mon'); render();
+}
+
+function end(win) {
+  over = true; clearInterval(timer); $('toast').hidden = true;
+  document.querySelectorAll('#acts button').forEach(b => b.disabled = true);
+  const score = win ? Math.max(0, 100 - pen - Math.floor(t / 15)) : 0;
+  setTimeout(() => {
+    $('sim').hidden = true; $('debrief').hidden = false;
+    $('d-meta').textContent = $('s-meta').textContent;
+    $('d-res').textContent = win ? '안정화' : '환자 사망';
+    $('d-res').className = 'res ' + (win ? 'win' : 'lose');
+    $('d-dx').textContent = '진단: ' + sc.title;
+    $('d-time').textContent = mmss(t); $('d-score').textContent = win ? score : '—';
+    $('d-keys').innerHTML = sc.keys.map(k => `<li class="${done.has(k) ? 'y' : ''}">${ACT[k].label}</li>`).join('');
+    $('d-harm-w').hidden = !harms.length;
+    $('d-harm').innerHTML = harms.map(h => `<li></li>`).join('');
+    [...$('d-harm').children].forEach((li, i) => li.textContent = harms[i]);
+    $('d-teach').innerHTML = sc.teach.map(x => `<li></li>`).join('');
+    [...$('d-teach').children].forEach((li, i) => linkify(li, sc.teach[i]));
+    scrollTo(0, 0);
+  }, win ? 600 : 1500);
+}
+
+$('cases').innerHTML = CASES.map((c, i) => `<button class="case" data-c="${i}">
+  <div class="meta"><span class="tag ${c.mode.toLowerCase()}">${c.mode}</span>${c.decay >= .01 ? '<span class="tag em">응급</span>' : ''}<span>증례 ${String(i + 1).padStart(2, '0')}</span></div>
+  <div class="alarm-text">${c.alarm}</div></button>`).join('');
+$('cases').onclick = e => { const b = e.target.closest('[data-c]'); if (b) start(CASES[+b.dataset.c]); };
+$('rand').onclick = () => start(CASES[Math.floor(Math.random() * CASES.length)]);
+$('acts').onclick = e => { const b = e.target.closest('[data-a]'); if (b && !paused) act(b.dataset.a); };
+$('pause').onclick = () => { if (over) return; paused = !paused; $('pause').textContent = paused ? '재개' : '일시정지'; };
+$('quit').onclick = () => { clearInterval(timer); over = true; $('sim').hidden = true; $('pick').hidden = false; };
+$('retry').onclick = () => start(sc);
+$('back').onclick = () => { $('debrief').hidden = true; $('pick').hidden = false; };
+
+// phone layout: bottom tabs, sticky key-vitals strip, toast with the latest result
+const mob = matchMedia('(max-width: 700px)');
+let toastT;
+function toast(text, cls) {
+  if (!mob.matches || $('sim').dataset.tab === 'log') return;
+  const el = $('toast'); el.textContent = text; el.className = 'toast ' + (cls || ''); el.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => el.hidden = true, 4500);
+}
+function tab(p) {
+  $('sim').dataset.tab = p;
+  document.querySelectorAll('#mtabs button').forEach(b => b.classList.toggle('on', b.dataset.t === p));
+  if (p === 'log') $('toast').hidden = true;
+  scrollTo(0, 0);
+}
+$('mtabs').onclick = e => { const b = e.target.closest('[data-t]'); if (b) tab(b.dataset.t); };
+// glossary: dotted-underlined terms open a popup; the sim clock pauses while it is open
+const ALIAS = {};
+for (const [k, [, , al]] of Object.entries(GLOSS)) for (const a of al) ALIAS[a.toLowerCase()] = k;
+const termRe = new RegExp('(?<![A-Za-z])(' + Object.keys(ALIAS).sort((a, b) => b.length - a.length)
+  .map(a => a.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')(?![A-Za-z])', 'gi');
+function linkify(el, text) { // first mention of each term per block only
+  el.textContent = ''; const seen = new Set(); let last = 0;
+  for (const m of text.matchAll(termRe)) {
+    const k = ALIAS[m[0].toLowerCase()]; if (seen.has(k)) continue; seen.add(k);
+    el.append(text.slice(last, m.index));
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'term'; b.dataset.g = k; b.textContent = m[0];
+    el.append(b); last = m.index + m[0].length;
+  }
+  el.append(text.slice(last));
+}
+let gHeld = false;
+function showG(k) {
+  const [t, d] = GLOSS[k]; $('g-t').textContent = t; $('g-d').textContent = d;
+  const running = !$('sim').hidden && !over && !paused;
+  $('g-n').hidden = !running;
+  if (running) { paused = gHeld = true; }
+  $('gpop').hidden = false; $('g-x').focus();
+}
+function hideG() { $('gpop').hidden = true; if (gHeld) { paused = gHeld = false; } }
+document.addEventListener('click', e => { const g = e.target.closest('[data-g]'); if (g) showG(g.dataset.g); });
+$('gpop').onclick = e => { if (e.target === $('gpop') || e.target.closest('#g-x')) hideG(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('gpop').hidden) hideG(); });
+$('glist').innerHTML = Object.entries(GLOSS).map(([k, [t]]) => `<div><dt></dt><dd></dd></div>`).join('');
+[...$('glist').children].forEach((div, i) => { const [t, d] = Object.values(GLOSS)[i]; div.children[0].textContent = t; div.children[1].textContent = d; });
+</script>
